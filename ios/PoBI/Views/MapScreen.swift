@@ -4,6 +4,7 @@ import SwiftUI
 struct MapScreen: View {
     @EnvironmentObject private var store: GameStore
     @EnvironmentObject private var location: LocationManager
+    @EnvironmentObject private var router: AppRouter
     /// Set once the map has jumped to where you are, so it doesn't fight your panning after that.
     @State private var centeredOnUser = false
     @State private var position: MapCameraPosition = .userLocation(
@@ -76,10 +77,12 @@ struct MapScreen: View {
             }
             .onChange(of: store.catalogLoaded) { refresh() }
             .onAppear {
+                applyFocus()
                 centerOnUserIfNeeded()
                 Task { await store.refreshOwners() }
             }
             .onChange(of: location.location) { centerOnUserIfNeeded() }
+            .onChange(of: router.mapFocus) { applyFocus() }
             .overlay(alignment: .top) {
                 if let hint {
                     Text(hint)
@@ -124,6 +127,17 @@ struct MapScreen: View {
         if let test = location.testLocation { return "Test location: \(test.name)" }
         if region != nil && visible.isEmpty { return "No places in this part of the map" }
         return nil
+    }
+
+    /// Shows the spot another tab sent you to (for example, an area from Home).
+    private func applyFocus() {
+        guard let focus = router.mapFocus else { return }
+        router.mapFocus = nil
+        centeredOnUser = true
+        position = .region(MKCoordinateRegion(
+            center: focus.coordinate,
+            span: MKCoordinateSpan(latitudeDelta: 0.015, longitudeDelta: 0.015)
+        ))
     }
 
     /// Jumps to your position as soon as the app knows it, zoomed in enough to show places.

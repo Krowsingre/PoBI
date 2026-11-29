@@ -1,7 +1,7 @@
 // Game runner: reads ratings and check-ins from Supabase, replays them through the
 // rules engine (engine/), and writes area and place owners back for the app's map.
 // Runs on a schedule from .github/workflows/runner.yml with the service role key.
-import { cellToBoundary } from "h3-js";
+import { cellToBoundary, cellToLatLng } from "h3-js";
 import { replay, type CheckInRow, type PlaceRow, type PlayerRow, type RatingRow } from "./replay.ts";
 
 const base = process.env.SUPABASE_URL!.replace(/\/$/, "");
@@ -49,12 +49,17 @@ const result = replay(players, ratings, checkIns, places, now);
 const areaRows = [...result.areas].map(([area, team]) => ({
   area, team, boundary: cellToBoundary(area).map(([lat, lon]) => [round(lat), round(lon)]),
 }));
-const placeRows = [...result.places].map(([place_id, v]) => ({ place_id, team: v.team, area: v.area }));
+const placeRows = [...result.places].map(([place_id, v]) => ({ place_id, ...v }));
+const standingRows = result.standings.map((s) => {
+  const [lat, lon] = cellToLatLng(s.area);
+  return { ...s, latitude: round(lat), longitude: round(lon) };
+});
 
-// Swap in the new result in one transaction (see replace_owners in the migrations).
+// Swap in the new result (owners and the Home tab's standings) in one transaction (see replace_owners in the migrations).
 await send("POST", "rpc/replace_owners", {
   areas: areaRows, places: placeRows,
   run: { ratings: ratings.length, check_ins: checkIns.length, skipped: result.skipped },
+  teams: result.teams, standings: standingRows,
 });
 
 // Receipt photos are kept 30 days after review, so a player can contest it, then deleted (D20).

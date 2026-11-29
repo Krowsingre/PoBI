@@ -38,3 +38,21 @@ test("rows the rules reject are counted, not fatal", () => {
     [{ player_id: "p1", place_id: "a", checked_at: new Date(t).toISOString() }], places, t + 1000);
   assert.equal(out.skipped["checkIn:not_rated_and_area_not_owned"], 1);
 });
+
+test("standings show this month's ratings and what a steal takes", () => {
+  const t = Date.parse("2026-11-10T15:00:00Z");
+  const out = replay(players, [
+    { player_id: "p1", place_id: "a", verdict: "plateIt", stars: 2, counted_at: new Date(t).toISOString() },
+    { player_id: "p2", place_id: "a", verdict: "plateIt", stars: 2, counted_at: new Date(t + 1000).toISOString() },
+  ], [
+    { player_id: "p1", place_id: "a", checked_at: new Date(t + 60_000).toISOString() },
+    { player_id: "p1", place_id: "a", checked_at: new Date(t + 86_400_000).toISOString() },
+    { player_id: "p2", place_id: "a", checked_at: new Date(t + 2 * 86_400_000).toISOString() },
+  ], places, t + 3 * 86_400_000);
+  const hold = out.places.get("a");
+  assert.equal(hold?.team, "team1");
+  assert.equal(hold?.defense, 2);
+  assert.deepEqual(hold?.challengers, { team2: 1 });
+  assert.deepEqual(out.standings.find((s) => s.area === "X")?.ratings, { team1: 1, team2: 1 });
+  assert.equal(out.teams.find((s) => s.team === "team1")?.ratings, 1);
+});

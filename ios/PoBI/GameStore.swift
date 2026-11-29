@@ -34,6 +34,11 @@ final class GameStore: ObservableObject {
     /// Areas and places owned by a team, from the game server. Empty until fetched.
     @Published private(set) var areaOwners: [ServerClient.AreaOwner] = []
     @Published private(set) var placeOwners: [String: Team] = [:]
+    /// What it takes to steal each owned place: the owner's defense and other teams' check-ins.
+    @Published private(set) var placeHolds: [String: ServerClient.PlaceOwner] = [:]
+    /// This month's team standings and each active area's standing, for the Home tab.
+    @Published private(set) var teamStandings: [ServerClient.TeamStanding] = []
+    @Published private(set) var areaStandings: [ServerClient.AreaStanding] = []
     private var ownersFetchedAt: Date?
     private var syncAgain = false
     /// Goes up on "Reset test data", so a sync that started before it drops its results.
@@ -50,6 +55,8 @@ final class GameStore: ObservableObject {
     nonisolated static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/New_York") ?? .current
+        // Weekly check-ins run Sunday to Saturday (D10).
+        calendar.firstWeekday = 1
         return calendar
     }()
 
@@ -110,11 +117,46 @@ final class GameStore: ObservableObject {
             .formatted(.measurement(width: .abbreviated, usage: .road))
     }
 
+    /// Daily at places you've rated. Once a week (Sunday to Saturday) at a place you haven't
+    /// rated, but only in an area your team owns (D10).
     func checkInStatus(for place: Place, from here: CLLocation?, now: Date = .now) -> CheckInStatus {
-        guard rating(for: place) != nil else { return .needsRating }
-        let today = checkIns(for: place).contains { Self.calendar.isDate($0.date, inSameDayAs: now) }
-        if today { return .alreadyToday }
+        if rating(for: place) != nil {
+            let today = checkIns(for: place).contains { Self.calendar.isDate($0.date, inSameDayAs: now) }
+            if today { return .alreadyToday }
+        } else {
+            guard let team, areaOwner(at: place.coordinate) == team else { return .needsRating }
+            let thisWeek = checkIns(for: place).contains {
+                Self.calendar.isDate($0.date, equalTo: now, toGranularity: .weekOfYear)
+            }
+            if thisWeek { return .alreadyThisWeek }
+        }
         return presence(at: place, from: here, now: now)
+    }
+
+    /// The team that owns the area (hexagon) around a point, from the game server's map.
+    func areaOwner(at coordinate: CLLocationCoordinate2D) -> Team? {
+        for owner in areaOwners where Self.contains(owner.boundary, coordinate) {
+            return Team(rawValue: owner.team)
+        }
+        return nil
+    }
+
+    /// Whether a point is inside a polygon given as [latitude, longitude] corners (ray casting).
+    nonisolated static func contains(_ corners: [[Double]], _ point: CLLocationCoordinate2D) -> Bool {
+        let ring = corners.filter { $0.count == 2 }
+        guard ring.count >= 3 else { return false }
+        var inside = false
+        var j = ring.count - 1
+        for i in ring.indices {
+            let (yi, xi) = (ring[i][0], ring[i][1])
+            let (yj, xj) = (ring[j][0], ring[j][1])
+            if (yi > point.latitude) != (yj > point.latitude),
+               point.longitude < (xj - xi) * (point.latitude - yi) / (yj - yi) + xi {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
     }
 
     /// Whether you're at the place right now: a fresh, accurate fix within the check-in reach.
@@ -244,6 +286,7 @@ final class GameStore: ObservableObject {
         switch checkInStatus(for: place, from: here) {
         case .needsRating: throw GameError.notRated
         case .alreadyToday: throw GameError.alreadyCheckedInToday
+        case .alreadyThisWeek: throw GameError.alreadyCheckedInThisWeek
         case .noLocation, .roughLocation, .tooFar: throw GameError.notHere
         case .allowed: break
         }
@@ -272,6 +315,9 @@ final class GameStore: ObservableObject {
         refused = [:]
         areaOwners = []
         placeOwners = [:]
+        placeHolds = [:]
+        teamStandings = []
+        areaStandings = []
         ownersFetchedAt = nil
         syncedPlayerID = nil
         account = .guest
@@ -443,10 +489,11 @@ final class GameStore: ObservableObject {
                 synced.insert(rating.id)
                 save()
             }
-            let sentRatings = Set(ratings.filter { synced.contains($0.id) }.map(\.placeID))
+            let unsentRatings = Set(ratings.filter { !synced.contains($0.id) }.map(\.placeID))
             for checkIn in checkIns where !synced.contains(checkIn.id) {
-                // Wait for the place's rating to reach the server first.
-                guard sentRatings.contains(checkIn.placeID) else { continue }
+                // Wait for the place's rating to reach the server first. A weekly check-in at
+                // a place you haven't rated goes straight away.
+                guard !unsentRatings.contains(checkIn.placeID) else { continue }
                 guard let latitude = checkIn.latitude, let longitude = checkIn.longitude,
                       let accuracy = checkIn.accuracy else {
                     // Made before this build recorded locations; the server can't check it.
@@ -521,6 +568,11 @@ final class GameStore: ObservableObject {
             owners.places.compactMap { row in Team(rawValue: row.team).map { (row.place_id, $0) } },
             uniquingKeysWith: { first, _ in first }
         )
+        placeHolds = Dictionary(owners.places.map { ($0.place_id, $0) }, uniquingKeysWith: { first, _ in first })
+        if let standings = try? await ServerClient.shared.standings() {
+            teamStandings = standings.teams
+            areaStandings = standings.areas
+        }
     }
 
     // MARK: Photos

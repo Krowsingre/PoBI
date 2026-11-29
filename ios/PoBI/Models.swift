@@ -202,6 +202,8 @@ enum CheckInStatus: Equatable {
     case allowed
     case needsRating
     case alreadyToday
+    /// A place you haven't rated: you've used this week's check-in there.
+    case alreadyThisWeek
     /// Location is off or not known yet.
     case noLocation
     /// The phone's GPS fix is too rough to tell whether you're at the place.
@@ -212,8 +214,9 @@ enum CheckInStatus: Equatable {
     var hint: String? {
         switch self {
         case .allowed: return nil
-        case .needsRating: return "Rate this place first. After that you can check in once a day."
+        case .needsRating: return "Rate this place first. After that you can check in once a day. Places you haven't rated take a weekly check-in only in areas your team owns."
         case .alreadyToday: return "You've checked in here today. Come back tomorrow."
+        case .alreadyThisWeek: return "You've used this week's check-in here. Rate it to check in every day."
         case .noLocation: return "Turn on location. You need to be at the place."
         case .roughLocation: return "Waiting for a better GPS signal. Step outside or wait a moment."
         case .tooFar(let meters):
@@ -228,6 +231,7 @@ enum GameError: LocalizedError {
     case alreadyRated
     case notRated
     case alreadyCheckedInToday
+    case alreadyCheckedInThisWeek
     case missingPhotos
     case notHere
     case photoNotAtPlace
@@ -238,6 +242,7 @@ enum GameError: LocalizedError {
         case .alreadyRated: return "You've already rated this place."
         case .notRated: return "Rate this place before checking in."
         case .alreadyCheckedInToday: return "You've already checked in here today."
+        case .alreadyCheckedInThisWeek: return "You've used this week's check-in here. Rate it to check in every day."
         case .missingPhotos: return "Take a receipt photo and a food or storefront photo."
         case .notHere: return "You need to be at the place to check in."
         case .photoNotAtPlace: return "Take this photo at the place, within \(GameStore.checkInReachText)."
