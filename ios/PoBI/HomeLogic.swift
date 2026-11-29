@@ -129,7 +129,12 @@ enum HomeLogic {
         }
 
         let ownerCount = standing.ratings[owner.rawValue] ?? 0
-        let need = bar(multiplier(team), ownerCount) - mine
+        var need = bar(multiplier(team), ownerCount) - mine
+        // Another challenger that reaches its own bar wins with more new ratings (a tie goes to
+        // whoever reached the bar first), so beat any qualifying rival outright.
+        for (t, count) in counts where t != team && t != owner && count >= bar(multiplier(t), ownerCount) {
+            need = max(need, count + 1 - mine)
+        }
         guard need > 0 else { return nil }
         if let cp = standing.counterplate?[team.rawValue], cp.status == "won" {
             return item("Counterplate · \(ratings(need)) wins it back", need)
