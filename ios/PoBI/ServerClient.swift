@@ -671,13 +671,75 @@ actor ServerClient {
     struct PlaceOwner: Decodable {
         let place_id: String
         let team: String
+        /// The owner's check-ins over the last 30 days. A thief needs 3x this (1 if 0).
+        var defense: Int? = nil
+        /// Other teams' check-ins here this month, by team.
+        var challengers: [String: Int]? = nil
     }
 
     /// Who owns which areas and places, as last worked out by the game runner.
     func owners() async throws -> (areas: [AreaOwner], places: [PlaceOwner]) {
         let areas: [AreaOwner] = try await get("area_owners?select=area,team,boundary")
-        let places: [PlaceOwner] = try await get("place_owners?select=place_id,team")
+        let places: [PlaceOwner] = try await get("place_owners?select=place_id,team,defense,challengers")
         return (areas, places)
+    }
+
+    /// A team's month so far: counted new ratings and areas owned.
+    struct TeamStanding: Decodable, Equatable {
+        let team: String
+        let month: String
+        let ratings: Int
+        let areas: Int
+    }
+
+    struct CounterplateStanding: Decodable, Equatable {
+        /// voting, battle or won.
+        let status: String
+        /// What the team needs at month end, as a multiple of the holder's new ratings, once won.
+        let multiplier: Double
+        let battle_ends_at: String?
+    }
+
+    /// Where an area stands this month: who owns it and each team's new ratings.
+    struct AreaStanding: Decodable, Equatable, Identifiable {
+        let area: String
+        let owner: String?
+        let latitude: Double
+        let longitude: Double
+        let ratings: [String: Int]
+        /// Set while an early turnover holds the area: the team it was taken from.
+        let previous_owner: String?
+        let counterplate: [String: CounterplateStanding]?
+        var id: String { area }
+    }
+
+    func standings() async throws -> (teams: [TeamStanding], areas: [AreaStanding]) {
+        let teams: [TeamStanding] = try await get("team_standings?select=team,month,ratings,areas")
+        let areas: [AreaStanding] = try await get(
+            "area_standings?select=area,owner,latitude,longitude,ratings,previous_owner,counterplate")
+        return (teams, areas)
+    }
+
+    /// A place's counted Plate It ratings out of all its counted ratings.
+    struct PlatedPlace: Decodable, Equatable {
+        let place_id: String
+        let plate: Int
+        let total: Int
+    }
+
+    /// The most Plated places near a point, best share first.
+    func mostPlated(latitude: Double, longitude: Double) async throws -> [PlatedPlace] {
+        try await rpc("most_plated", body: ["lat": latitude, "lon": longitude])
+    }
+
+    /// Places friends Plated, with how many friends did.
+    struct FriendsPlated: Decodable, Equatable {
+        let place_id: String
+        let friends: Int
+    }
+
+    func friendsPlated() async throws -> [FriendsPlated] {
+        try await rpc("friends_plated", body: [String: String]())
     }
 
     private func get<T: Decodable>(_ path: String, as fixed: Session? = nil) async throws -> T {

@@ -247,6 +247,41 @@ insert into expect select 'a delivery rating shows in the place''s overall',
   (select (place_ratings('p10') -> 'overall' ->> 'plate')::int = 1);
 reset role;
 
+-- Home tab: standings swap in with the owners, and weekly check-ins at unrated places.
+insert into places values ('p11', 41.2, -75.2, 'H1'), ('p12', 41.3, -75.3, 'H2');
+select replace_owners(
+  '[{"area":"H1","team":"team2","boundary":[[1,2]]},{"area":"H2","team":"team3","boundary":[[1,2]]}]',
+  '[{"place_id":"p12","team":"team3","area":"H2","defense":4,"challengers":{"team2":1}}]',
+  '{"ratings":1,"check_ins":0}',
+  '[{"team":"team1","month":"2026-11","ratings":5,"areas":0},{"team":"team2","month":"2026-11","ratings":7,"areas":1}]',
+  '[{"area":"H1","owner":"team2","latitude":41.2,"longitude":-75.2,"ratings":{"team2":3,"team3":1}}]');
+insert into expect select 'standings swap in with the owners',
+  (select count(*) = 2 from team_standings) and (select ratings ->> 'team2' = '3' from area_standings where area = 'H1')
+  and (select defense = 4 and challengers ->> 'team2' = '1' from place_owners where place_id = 'p12');
+set role authenticated;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+insert into expect select 'players can read the standings', (select count(*) = 2 from team_standings);
+insert into check_ins (id, place_id, latitude, longitude, accuracy) values (gen_random_uuid(), 'p11', 41.2003, -75.2, 10);
+insert into expect select 'a weekly check-in works at an unrated place in your team''s area',
+  (select count(*) = 1 from check_ins where place_id = 'p11');
+do $$ begin
+  insert into check_ins (id, place_id, latitude, longitude, accuracy) values (gen_random_uuid(), 'p11', 41.2003, -75.2, 10);
+  insert into expect values ('one weekly check-in per unrated place', false);
+exception when raise_exception then
+  insert into expect values ('one weekly check-in per unrated place', true);
+end $$;
+do $$ begin
+  insert into check_ins (id, place_id, latitude, longitude, accuracy) values (gen_random_uuid(), 'p12', 41.3, -75.3, 10);
+  insert into expect values ('no weekly check-in in another team''s area', false);
+exception when raise_exception then
+  insert into expect values ('no weekly check-in in another team''s area', true);
+end $$;
+insert into expect select 'most plated and friends'' picks answer',
+  (select count(*) >= 0 from most_plated(41.1, -75.1)) and (select count(*) >= 0 from friends_plated());
+insert into expect select 'most plated finds a nearby Plate It',
+  (select count(*) = 1 from most_plated(41.1, -75.1, 2000) where place_id = 'p10');
+reset role;
+
 select name, ok from expect;
 do $$ begin
   if exists (select 1 from expect where not ok) then raise exception 'A rules check failed'; end if;
