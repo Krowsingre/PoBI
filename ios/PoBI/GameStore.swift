@@ -625,7 +625,7 @@ final class GameStore: ObservableObject {
     /// The server checks you're within 80 m. The change shows once a reviewer or a second player confirms it.
     func reportChange(at place: Place, newName: String?, newCategory: String?, photo: UIImage, from here: CLLocation?) async throws {
         guard presence(at: place, from: here) == .allowed, let here else { throw GameError.notHere }
-        guard let jpeg = Self.downscale(photo).jpegData(compressionQuality: 0.6) else { throw GameError.missingPhotos }
+        guard let jpeg = ImageResizer.downscale(photo, maxSide: 1200).jpegData(compressionQuality: 0.6) else { throw GameError.missingPhotos }
         let upload = ServerClient.PlaceReportUpload(
             id: UUID(), kind: newName == nil ? "closed" : "replaced", place_id: place.id,
             new_name: newName, new_category: newCategory,
