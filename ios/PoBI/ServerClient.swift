@@ -477,6 +477,81 @@ actor ServerClient {
         return data
     }
 
+    // MARK: Place changes (D23)
+
+    /// Closed and player-added places changed since the last download (ISO time), oldest first.
+    func placeChanges(since: String?) async throws -> [PlaceChange] {
+        try await rpc("place_changes", body: ["since": since ?? "-infinity"])
+    }
+
+    struct PlaceReportUpload: Encodable {
+        let id: UUID
+        /// "closed" or "replaced".
+        let kind: String
+        let place_id: String
+        let new_name: String?
+        let new_category: String?
+        let latitude: Double
+        let longitude: Double
+        let accuracy: Double
+    }
+
+    /// Reports that a place closed or is now a different place, then uploads the storefront photo.
+    func report(_ report: PlaceReportUpload, photo jpeg: Data) async throws {
+        try await rest("place_reports", method: "POST", body: report,
+                       prefer: "resolution=ignore-duplicates,return=minimal", conflictIsOK: true)
+        guard let config else { throw ServerError.notConfigured }
+        let started = generation
+        let session = try await validSession()
+        let id = report.id.uuidString.lowercased()
+        var request = URLRequest(url: URL(string: "storage/v1/object/place-photos/\(session.userID)/\(id).jpg", relativeTo: config.url)!)
+        request.httpMethod = "POST"
+        request.setValue(config.anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        request.httpBody = jpeg
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard started == generation else { throw ServerError.accountReset }
+        let alreadyThere = (response as? HTTPURLResponse).map {
+            $0.statusCode == 409 || ($0.statusCode == 400 && String(decoding: data, as: UTF8.self).contains("Duplicate"))
+        } ?? false
+        if !alreadyThere { try Self.check(response, data) }
+        try await rest("place_reports?id=eq.\(id)", method: "PATCH", body: ["photo": true], prefer: "return=minimal")
+    }
+
+    struct PlaceReportItem: Decodable, Identifiable, Equatable {
+        let id: UUID
+        let place_id: String
+        let kind: String
+        let new_name: String?
+        let new_category: String?
+        let reported_at: String
+        let photo_path: String?
+        /// Open reports for this place, this one included.
+        let reports: Int
+    }
+
+    func placeReportQueue() async throws -> [PlaceReportItem] {
+        try await rpc("place_report_queue", body: [String: String]())
+    }
+
+    func reviewPlaceReport(_ report: UUID, approve: Bool, note: String?) async throws {
+        struct Body: Encodable { let report: UUID; let approve: Bool; let note: String? }
+        _ = try await rpcData("review_place_report", body: Body(report: report, approve: approve, note: note))
+    }
+
+    /// Downloads a report's storefront photo from the private bucket (reviewers only).
+    func placePhoto(at path: String) async throws -> Data {
+        guard let config else { throw ServerError.notConfigured }
+        let session = try await validSession()
+        var request = URLRequest(url: URL(string: "storage/v1/object/authenticated/place-photos/\(path)", relativeTo: config.url)!)
+        request.setValue(config.anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try Self.check(response, data)
+        return data
+    }
+
     private func rpc<Body: Encodable, T: Decodable>(_ name: String, body: Body) async throws -> T {
         try await JSONDecoder().decode(T.self, from: rpcData(name, body: body))
     }

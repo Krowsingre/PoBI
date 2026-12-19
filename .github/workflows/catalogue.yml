@@ -1,0 +1,68 @@
+name: Place catalogue refresh
+
+# Overture Maps publishes a new Places release every month. This rebuilds the bundled
+# New Jersey catalogue from the newest one, commits it to main, then starts the iOS build
+# (TestFlight) and the server's place load, which also closes places Overture dropped (D23).
+# Pushes made with the workflow token don't start other workflows, hence the dispatches.
+on:
+  schedule:
+    # The 22nd of each month: Overture's release usually lands mid-month.
+    - cron: "0 14 22 * *"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Overture release (for example 2026-12-16.0), or latest"
+        default: latest
+
+concurrency:
+  group: catalogue
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  refresh:
+    name: Rebuild from the newest Overture release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyarrow==26.0.1
+      - name: Build the catalogue
+        env:
+          RELEASE: ${{ inputs.release || 'latest' }}
+        run: |
+          before=$(cat data/catalogue_release.txt)
+          old=$(wc -l < ios/PoBI/Resources/nj_places.tsv)
+          python3 data/build_nj_places.py "$RELEASE"
+          after=$(cat data/catalogue_release.txt)
+          new=$(wc -l < ios/PoBI/Resources/nj_places.tsv)
+          echo "Release $before -> $after, places $old -> $new"
+          # A broken download or a schema change shows up as a big drop: stop rather than ship it.
+          if [ "$new" -lt 30000 ] || [ "$new" -lt $((old * 7 / 10)) ]; then
+            echo "::error::Only $new places (was $old). Not shipping this catalogue."
+            exit 1
+          fi
+      - name: Commit and start the builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet; then
+            echo "The catalogue hasn't changed."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ios/PoBI/Resources/nj_places.tsv data/catalogue_release.txt
+          git commit -m "Place catalogue: Overture $(cat data/catalogue_release.txt)"
+          git push origin HEAD:main
+          for workflow in supabase.yml ios.yml; do
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/$workflow/dispatches" -f ref=main
+          done

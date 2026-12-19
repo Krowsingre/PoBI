@@ -282,6 +282,63 @@ insert into expect select 'most plated finds a nearby Plate It',
   (select count(*) = 1 from most_plated(41.1, -75.1, 2000) where place_id = 'p10');
 reset role;
 
+-- Place changes (D23): reports at the place, confirmed by a second player or a reviewer.
+insert into places (id, latitude, longitude, area) values ('p20', 41.5, -75.5, 'H5'), ('p21', 41.6, -75.6, 'H6');
+set role authenticated;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+insert into ratings (id, place_id, latitude, longitude, verdict, stars) values (gen_random_uuid(), 'p20', 0, 0, 'plateIt', 2);
+do $$ begin
+  insert into place_reports (id, place_id, kind, latitude, longitude, accuracy) values (gen_random_uuid(), 'p20', 'closed', 41.51, -75.5, 10);
+  insert into expect values ('a place report must be made at the place', false);
+exception when raise_exception then
+  insert into expect values ('a place report must be made at the place', true);
+end $$;
+insert into place_reports (id, place_id, kind, new_name, new_category, latitude, longitude, accuracy)
+  values ('20202020-2020-2020-2020-202020202020', 'p20', 'replaced', ' Taco Spot ', 'Mexican restaurant', 41.5003, -75.5, 15);
+insert into expect select 'one report leaves the place open',
+  (select status = 'pending' and new_name = 'Taco Spot' from place_reports) and (select closed_at is null from places where id = 'p20');
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+insert into place_reports (id, place_id, kind, new_name, latitude, longitude, accuracy)
+  values (gen_random_uuid(), 'p20', 'replaced', 'Tacos', 41.5002, -75.5, 15);
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+insert into expect select 'a second player''s report replaces the place',
+  (select closed_at is not null and replaced_by = 'pobi-20202020-2020-2020-2020-202020202020' from places where id = 'p20')
+  and (select status = 'confirmed' from place_reports where id = '20202020-2020-2020-2020-202020202020');
+insert into expect select 'the change list has the closed place and its replacement',
+  (select count(*) = 2 from place_changes())
+  and (select name = 'Taco Spot' and category = 'Mexican restaurant' and not closed
+         from place_changes() where id = 'pobi-20202020-2020-2020-2020-202020202020');
+do $$ begin
+  insert into check_ins (id, place_id, latitude, longitude, accuracy) values (gen_random_uuid(), 'p20', 41.5, -75.5, 10);
+  insert into expect values ('a closed place takes no check-ins', false);
+exception when raise_exception then
+  insert into expect values ('a closed place takes no check-ins', true);
+end $$;
+insert into ratings (id, place_id, latitude, longitude, verdict, stars)
+  values (gen_random_uuid(), 'pobi-20202020-2020-2020-2020-202020202020', 0, 0, 'plateIt', 3);
+insert into expect select 'the replacement can be rated',
+  (select count(*) = 1 from ratings where place_id like 'pobi-%');
+insert into place_reports (id, place_id, kind, latitude, longitude, accuracy)
+  values ('21212121-2121-2121-2121-212121212121', 'p21', 'closed', 41.6, -75.6, 10);
+insert into expect select 'reviewers see open place reports',
+  (select count(*) = 1 from place_report_queue() where id = '21212121-2121-2121-2121-212121212121');
+select review_place_report('21212121-2121-2121-2121-212121212121', true);
+insert into expect select 'a reviewer confirms a closure',
+  (select closed_at is not null and replaced_by is null from places where id = 'p21');
+do $$ begin
+  update place_reports set status = 'confirmed';
+  insert into expect values ('players cannot settle their own reports', false);
+exception when insufficient_privilege then
+  insert into expect values ('players cannot settle their own reports', true);
+end $$;
+reset role;
+do $$ begin
+  perform close_missing_places('partial');
+  insert into expect values ('a partial catalogue load closes nothing', false);
+exception when raise_exception then
+  insert into expect values ('a partial catalogue load closes nothing', true);
+end $$;
+
 select name, ok from expect;
 do $$ begin
   if exists (select 1 from expect where not ok) then raise exception 'A rules check failed'; end if;

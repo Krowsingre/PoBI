@@ -41,7 +41,7 @@ const ids = [...new Set([...ratings, ...checkIns].map((r) => r.place_id))];
 const places: PlaceRow[] = [];
 for (let i = 0; i < ids.length; i += 150) {
   const list = ids.slice(i, i + 150).map((id) => `"${id}"`).join(",");
-  places.push(...(await getAll<PlaceRow>(`places?select=id,area&id=in.(${list})`)));
+  places.push(...(await getAll<PlaceRow>(`places?select=id,area,closed_at&id=in.(${list})`)));
 }
 
 const result = replay(players, ratings, checkIns, places, now);
@@ -76,6 +76,18 @@ for (const r of expired) {
   }
   await send("PATCH", `ratings?id=eq.${r.id}`, { photo_deleted_at: new Date().toISOString() });
 }
+// Storefront photos for place reports go the same way, 30 days after the report is decided.
+const oldReports = await getAll<{ id: string; player_id: string }>(
+  `place_reports?select=id,player_id&photo=is.true&photo_deleted_at=is.null&decided_at=lt.${cutoff}`,
+);
+for (const r of oldReports) {
+  const res = await fetch(`${base}/storage/v1/object/place-photos/${r.player_id}/${r.id}.jpg`, { method: "DELETE", headers });
+  if (!res.ok && res.status !== 404 && res.status !== 400) {
+    throw new Error(`Deleting a place photo: HTTP ${res.status} ${await res.text()}`);
+  }
+  await send("PATCH", `place_reports?id=eq.${r.id}`, { photo_deleted_at: new Date().toISOString() });
+}
+if (oldReports.length) console.log(`Deleted ${oldReports.length} place report photos decided over 30 days ago.`);
 if (expired.length) console.log(`Deleted ${expired.length} receipt photos reviewed over 30 days ago.`);
 
 console.log(`Replayed ${ratings.length} ratings and ${checkIns.length} check-ins from ${players.length} players.`);
