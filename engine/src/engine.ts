@@ -70,6 +70,8 @@ export interface Establishment {
   areaId: string;
   /** Owned through check-ins (D7). null = unclaimed. */
   owner: TeamId | null;
+  /** Closed for good (D23): nobody owns it, and it takes no new ratings or check-ins. */
+  closed?: boolean;
 }
 
 export interface EarlyTurnover {
@@ -197,6 +199,20 @@ export class Game {
     if (!this.areas.has(areaId)) this.areas.set(areaId, { id: areaId, owner: null, earlyTurnover: null });
   }
 
+  /**
+   * The place closed (D23): its owner loses it, and it no longer counts toward an area's
+   * claimed places. Ratings made before closing keep counting for their month.
+   */
+  closeEstablishment(id: string, at: number): Result {
+    const pre = this.begin(at);
+    if (!pre.ok) return pre;
+    const est = this.establishments.get(id);
+    if (!est) return fail("unknown_establishment");
+    est.owner = null;
+    est.closed = true;
+    return ok;
+  }
+
   // ---------------------------------------------------------------- actions
 
   /** An original, already-verified rating (D4 checks happen before this is called). */
@@ -207,6 +223,7 @@ export class Game {
     const est = this.establishments.get(establishmentId);
     if (!player) return fail("unknown_player");
     if (!est) return fail("unknown_establishment");
+    if (est.closed) return fail("closed");
     if (![1, 2, 3].includes(stars)) return fail("bad_stars");
     if (verdict !== "plate" && verdict !== "break") return fail("bad_verdict");
     if (this.hasRated(playerId, establishmentId)) return fail("already_rated");
@@ -232,6 +249,7 @@ export class Game {
     const est = this.establishments.get(establishmentId);
     if (!player) return fail("unknown_player");
     if (!est) return fail("unknown_establishment");
+    if (est.closed) return fail("closed");
     const tz = this.config.timeZone;
     const area = this.areas.get(est.areaId)!;
     const rated = this.hasRated(playerId, establishmentId);
@@ -297,7 +315,7 @@ export class Game {
   }
 
   areaEstablishments(areaId: string): Establishment[] {
-    return [...this.establishments.values()].filter((e) => e.areaId === areaId);
+    return [...this.establishments.values()].filter((e) => e.areaId === areaId && !e.closed);
   }
 
   /** Team's check-ins at an establishment in (at - days, at]. */

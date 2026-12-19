@@ -21,6 +21,13 @@ final class GameStore: ObservableObject {
     /// The bundled New Jersey catalogue. It loads in the background at launch.
     @Published private(set) var catalog: PlaceCatalog = .empty
     @Published private(set) var catalogLoaded = false
+    /// The bundled places, kept so place changes can be applied again without re-reading the file.
+    private var bundledPlaces: [Place] = []
+    /// The server's place changes (D23), by place ID. Cached on the phone between launches.
+    private var placeChanges: [String: PlaceChange] = [:]
+    private var placeChangesFetchedAt: Date?
+    /// Places this player rated or checked into, kept on the phone (see PlaceCatalog.applying).
+    private var rememberedPlaces: [String: Place] = [:]
 
     /// Ratings and check-ins the server has accepted (or refused for good), by ID.
     @Published private(set) var synced: Set<UUID> = []
@@ -85,9 +92,19 @@ final class GameStore: ObservableObject {
         }
         dropExpiredDrafts()
         Task {
-            let catalog = await Task.detached(priority: .userInitiated) { PlaceCatalog.loadBundled() }.value
+            let changes = Self.loadPlaceChanges()
+            let remembered = Self.loadRememberedPlaces()
+            let (bundled, catalog) = await Task.detached(priority: .userInitiated) {
+                let bundled = PlaceCatalog.loadBundledPlaces()
+                return (bundled, PlaceCatalog.applying(Array(changes.values), to: bundled, remembered: Array(remembered.values)))
+            }.value
+            self.bundledPlaces = bundled
+            self.placeChanges = changes
+            self.rememberedPlaces = remembered
             self.catalog = catalog
             self.catalogLoaded = true
+            self.rememberPlaces()
+            await self.refreshPlaceChanges()
             self.account = await ServerClient.shared.account()
             await self.sync()
         }
@@ -557,6 +574,84 @@ final class GameStore: ObservableObject {
         save()
     }
 
+    // MARK: Place changes (D23)
+
+    func isClosed(_ place: Place) -> Bool {
+        catalog.isClosed(place.id)
+    }
+
+    /// Downloads place changes since the last time and applies them. Without `force`, at most every 10 minutes.
+    func refreshPlaceChanges(force: Bool = false) async {
+        guard ServerClient.shared.isConfigured, catalogLoaded else { return }
+        if !force, let placeChangesFetchedAt, Date.now.timeIntervalSince(placeChangesFetchedAt) < 600 { return }
+        placeChangesFetchedAt = .now
+        let since = placeChanges.values.map(\.changed_at).max()
+        guard let fresh = try? await ServerClient.shared.placeChanges(since: since), !fresh.isEmpty else { return }
+        for change in fresh { placeChanges[change.id] = change }
+        Self.savePlaceChanges(placeChanges)
+        let changes = Array(placeChanges.values)
+        let bundled = bundledPlaces
+        let remembered = Array(rememberedPlaces.values)
+        catalog = await Task.detached(priority: .userInitiated) {
+            PlaceCatalog.applying(changes, to: bundled, remembered: remembered)
+        }.value
+        rememberPlaces()
+    }
+
+    /// Saves the places behind this player's ratings and check-ins, so a later catalogue that
+    /// drops one can't take it out of History.
+    func rememberPlaces() {
+        guard catalogLoaded else { return }
+        var changed = false
+        for id in Set(ratings.map(\.placeID) + checkIns.map(\.placeID)) where rememberedPlaces[id] == nil {
+            if let place = catalog.place(id: id) {
+                rememberedPlaces[id] = place
+                changed = true
+            }
+        }
+        guard changed else { return }
+        try? FileManager.default.createDirectory(at: URL.applicationSupportDirectory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(Array(rememberedPlaces.values))
+            .write(to: URL.applicationSupportDirectory.appending(path: "my-places.json"))
+    }
+
+    nonisolated private static func loadRememberedPlaces() -> [String: Place] {
+        guard let data = try? Data(contentsOf: URL.applicationSupportDirectory.appending(path: "my-places.json")),
+              let list = try? JSONDecoder().decode([Place].self, from: data) else { return [:] }
+        return Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+    }
+
+    /// Reports that a place closed, or is now `newName`, with a storefront photo taken there.
+    /// The server checks you're within 80 m. The change shows once a reviewer or a second player confirms it.
+    func reportChange(at place: Place, newName: String?, newCategory: String?, photo: UIImage, from here: CLLocation?) async throws {
+        guard presence(at: place, from: here) == .allowed, let here else { throw GameError.notHere }
+        guard let jpeg = ImageResizer.downscale(photo, maxSide: 1200).jpegData(compressionQuality: 0.6) else { throw GameError.missingPhotos }
+        let upload = ServerClient.PlaceReportUpload(
+            id: UUID(), kind: newName == nil ? "closed" : "replaced", place_id: place.id,
+            new_name: newName, new_category: newCategory,
+            latitude: here.coordinate.latitude, longitude: here.coordinate.longitude,
+            accuracy: here.horizontalAccuracy
+        )
+        try await ServerClient.shared.report(upload, photo: jpeg)
+        // A second player's report confirms the change at once.
+        await refreshPlaceChanges(force: true)
+    }
+
+    private static var placeChangesURL: URL {
+        URL.applicationSupportDirectory.appending(path: "place-changes.json")
+    }
+
+    nonisolated private static func loadPlaceChanges() -> [String: PlaceChange] {
+        guard let data = try? Data(contentsOf: URL.applicationSupportDirectory.appending(path: "place-changes.json")),
+              let list = try? JSONDecoder().decode([PlaceChange].self, from: data) else { return [:] }
+        return Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+    }
+
+    private static func savePlaceChanges(_ changes: [String: PlaceChange]) {
+        try? FileManager.default.createDirectory(at: URL.applicationSupportDirectory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(Array(changes.values)).write(to: placeChangesURL)
+    }
+
     /// Fetches team ownership for the map. Without `force`, at most once a minute.
     func refreshOwners(force: Bool = false) async {
         guard ServerClient.shared.isConfigured, team != nil else { return }
@@ -630,6 +725,7 @@ final class GameStore: ObservableObject {
     // MARK: Storage
 
     private func save() {
+        rememberPlaces()
         let saved = Saved(team: team, ratings: ratings, checkIns: checkIns, drafts: drafts,
                           synced: synced, refused: refused, syncedPlayerID: syncedPlayerID)
         if let data = try? JSONEncoder().encode(saved) {

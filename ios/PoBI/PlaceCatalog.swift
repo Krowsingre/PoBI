@@ -8,6 +8,9 @@ import MapKit
 /// list only touch the places near what's on screen.
 struct PlaceCatalog: Sendable {
     let places: [Place]
+    /// Closed places (D23): still found by ID (for History and review), but left off the map,
+    /// search, nearby lists and check-ins.
+    let hidden: Set<String>
     private let byID: [String: Int]
     private let cells: [Cell: [Int]]
     private let searchKeys: [String]
@@ -33,20 +36,26 @@ struct PlaceCatalog: Sendable {
 
     static let empty = PlaceCatalog(places: [])
 
-    init(places: [Place]) {
+    init(places: [Place], hidden: Set<String> = []) {
         self.places = places
+        self.hidden = hidden
         var byID: [String: Int] = [:]
         var cells: [Cell: [Int]] = [:]
         byID.reserveCapacity(places.count)
         for (index, place) in places.enumerated() {
             byID[place.id] = index
+            guard !hidden.contains(place.id) else { continue }
             cells[Cell(latitude: place.latitude, longitude: place.longitude), default: []].append(index)
         }
         self.byID = byID
         self.cells = cells
-        searchKeys = places.map { "\($0.name) \($0.category) \($0.town) \($0.address)".folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+        // A hidden place gets an empty key, which no search matches.
+        searchKeys = places.map { place in
+            hidden.contains(place.id) ? "" :
+                "\(place.name) \(place.category) \(place.town) \(place.address)".folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        }
         var byPhone: [String: [Int]] = [:]
-        for (index, place) in places.enumerated() where !place.phone.isEmpty {
+        for (index, place) in places.enumerated() where !place.phone.isEmpty && !hidden.contains(place.id) {
             byPhone[place.phone, default: []].append(index)
         }
         self.byPhone = byPhone
@@ -54,9 +63,13 @@ struct PlaceCatalog: Sendable {
 
     /// Reads the bundled tab-separated file: id, name, category, town, latitude, longitude.
     static func loadBundled() -> PlaceCatalog {
+        PlaceCatalog(places: loadBundledPlaces())
+    }
+
+    static func loadBundledPlaces() -> [Place] {
         guard let url = Bundle.main.url(forResource: "nj_places", withExtension: "tsv"),
               let text = try? String(contentsOf: url, encoding: .utf8) else {
-            return .empty
+            return []
         }
         var places: [Place] = []
         places.reserveCapacity(50_000)
@@ -77,7 +90,54 @@ struct PlaceCatalog: Sendable {
                 brand: fields.count > 8 ? String(fields[8]) : ""
             ))
         }
-        return PlaceCatalog(places: places)
+        return places
+    }
+
+    /// The bundled catalogue with the server's place changes (D23) applied: closed places are
+    /// hidden, and places players added (a new business where an old one closed) are included.
+    /// `remembered`: places this player rated or checked into. One that a newer catalogue no
+    /// longer lists (Overture dropped it) is kept, hidden, so History can still name it.
+    static func applying(_ changes: [PlaceChange], to bundled: [Place], remembered: [Place] = []) -> PlaceCatalog {
+        var places = bundled
+        var index: [String: Int] = [:]
+        index.reserveCapacity(places.count)
+        for (i, place) in places.enumerated() { index[place.id] = i }
+        var hidden = Set<String>()
+        for place in remembered where index[place.id] == nil {
+            index[place.id] = places.count
+            places.append(place)
+            hidden.insert(place.id)
+        }
+        // Where a replacement came from, so it inherits the old place's town and street.
+        var replaced: [String: Place] = [:]
+        for change in changes {
+            if change.closed { hidden.insert(change.id) }
+            if let new = change.replaced_by, let i = index[change.id] { replaced[new] = places[i] }
+        }
+        for change in changes where !change.closed {
+            guard let name = change.name, index[change.id] == nil else { continue }
+            let old = replaced[change.id]
+            let added = Place(
+                id: change.id, name: name, category: change.category ?? "Restaurant",
+                town: old?.town ?? "", latitude: change.latitude, longitude: change.longitude,
+                address: old?.address ?? ""
+            )
+            index[added.id] = places.count
+            places.append(added)
+            // Once Overture lists the same business under its own ID, show only one of them.
+            let key = ReceiptMatcher.normalize(name)
+            let nearby = CLLocation(latitude: change.latitude, longitude: change.longitude)
+            for other in bundled where abs(other.latitude - change.latitude) < 0.001 && abs(other.longitude - change.longitude) < 0.0013 {
+                if ReceiptMatcher.normalize(other.name) == key, other.location.distance(from: nearby) <= 40 {
+                    hidden.insert(other.id)
+                }
+            }
+        }
+        return PlaceCatalog(places: places, hidden: hidden)
+    }
+
+    func isClosed(_ id: String) -> Bool {
+        hidden.contains(id)
     }
 
     func place(id: String) -> Place? {
@@ -142,7 +202,7 @@ struct PlaceCatalog: Sendable {
         let key = ReceiptMatcher.normalize(place.brand.isEmpty ? place.name : place.brand)
         guard key.count >= 3 else { return [] }
         return places.filter { other in
-            other.id != place.id
+            other.id != place.id && !hidden.contains(other.id)
                 && (ReceiptMatcher.normalize(other.name) == key || ReceiptMatcher.normalize(other.brand) == key)
         }
     }

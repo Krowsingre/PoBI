@@ -46,6 +46,19 @@ struct Place: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// A place that closed, or a new place players added where an old one closed (D23),
+/// as the server's place_changes list gives it.
+struct PlaceChange: Codable, Hashable, Sendable {
+    let id: String
+    let latitude: Double
+    let longitude: Double
+    let name: String?
+    let category: String?
+    let closed: Bool
+    let replaced_by: String?
+    let changed_at: String
+}
+
 /// Plate It / Break It, each with one to three stars of intensity.
 /// Three Break It stars is the strongest negative, never a good rating.
 enum Verdict: String, Codable, CaseIterable, Identifiable {

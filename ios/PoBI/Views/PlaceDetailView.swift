@@ -7,6 +7,8 @@ struct PlaceDetailView: View {
 
     @State private var showRate = false
     @State private var message: String?
+    @State private var locating = false
+    @State private var reporting = false
 
     var body: some View {
         let rating = store.rating(for: place)
@@ -83,6 +85,12 @@ struct PlaceDetailView: View {
 
             PlaceRatingsSection(place: place)
 
+            if store.isClosed(place) {
+                Section {
+                    Label("This place has closed. Your rating stays in History, but it can't be checked into or owned.", systemImage: "xmark.octagon")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
             Section {
                 if rating == nil {
                     Button {
@@ -92,23 +100,47 @@ struct PlaceDetailView: View {
                     }
                 }
                 Button {
-                    do {
-                        try store.checkIn(at: place, from: location.location)
-                        message = "Checked in at \(place.name)."
-                    } catch {
-                        message = error.localizedDescription
+                    locating = true
+                    Task {
+                        // A new fix taken now, so a position from the last place you visited can't count.
+                        let here = await location.freshLocation()
+                        locating = false
+                        do {
+                            try store.checkIn(at: place, from: here)
+                            message = "Checked in at \(place.name)."
+                        } catch {
+                            message = error.localizedDescription
+                        }
                     }
                 } label: {
-                    Label("Check in", systemImage: "mappin.and.ellipse")
+                    if locating {
+                        Label("Checking your location…", systemImage: "location.circle")
+                    } else {
+                        Label("Check in", systemImage: "mappin.and.ellipse")
+                    }
                 }
-                .disabled(status != .allowed)
+                .disabled(status != .allowed || locating)
             } footer: {
                 if let hint = status.hint {
                     Text(hint)
                 }
             }
+
+            Section {
+                Button {
+                    reporting = true
+                } label: {
+                    Label("Report a change", systemImage: "exclamationmark.bubble")
+                }
+            } footer: {
+                Text("Closed, or a different business here now? Report it while you're at the place.")
+            }
+            }
         }
         .navigationTitle(place.name)
+        .sheet(isPresented: $reporting) {
+            ReportChangeView(place: place)
+        }
         .sheet(isPresented: $showRate) {
             RateView(place: place)
         }

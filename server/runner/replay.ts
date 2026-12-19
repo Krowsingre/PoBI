@@ -8,7 +8,8 @@ export interface RatingRow {
   counted_at: string;
 }
 export interface CheckInRow { player_id: string; place_id: string; checked_at: string }
-export interface PlaceRow { id: string; area: string }
+/** closed_at: when the place was confirmed closed or replaced (D23). */
+export interface PlaceRow { id: string; area: string; closed_at?: string | null }
 
 export interface PlaceHold {
   team: string;
@@ -45,7 +46,8 @@ export interface Ownership {
 
 type Event =
   | { kind: "rate"; at: number; row: RatingRow }
-  | { kind: "checkIn"; at: number; row: CheckInRow };
+  | { kind: "checkIn"; at: number; row: CheckInRow }
+  | { kind: "close"; at: number; id: string };
 
 export function replay(
   players: PlayerRow[], ratings: RatingRow[], checkIns: CheckInRow[], places: PlaceRow[], now: number,
@@ -53,9 +55,11 @@ export function replay(
   const events: Event[] = [
     ...ratings.map((row): Event => ({ kind: "rate", at: Date.parse(row.counted_at), row })),
     ...checkIns.map((row): Event => ({ kind: "checkIn", at: Date.parse(row.checked_at), row })),
+    ...places.filter((p) => p.closed_at).map((p): Event => ({ kind: "close", at: Date.parse(p.closed_at!), id: p.id })),
   ];
-  // Ratings before check-ins at the same instant, so a check-in can follow its rating.
-  events.sort((a, b) => a.at - b.at || (a.kind === "rate" ? -1 : 1));
+  // Ratings, then check-ins, then closings at the same instant, so a check-in can follow its rating.
+  const order = { rate: 0, checkIn: 1, close: 2 };
+  events.sort((a, b) => a.at - b.at || order[a.kind] - order[b.kind]);
 
   const skipped: Record<string, number> = {};
   const skip = (reason: string) => { skipped[reason] = (skipped[reason] ?? 0) + 1; };
@@ -67,6 +71,7 @@ export function replay(
 
   for (const e of events) {
     if (e.at > now) { skip("in_future"); continue; }
+    if (e.kind === "close") { game.closeEstablishment(e.id, e.at); continue; }
     const result = e.kind === "rate"
       ? game.rate(e.row.player_id, e.row.place_id, e.row.verdict === "plateIt" ? "plate" : "break",
                   e.row.stars as 1 | 2 | 3, e.at)

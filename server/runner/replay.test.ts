@@ -56,3 +56,18 @@ test("standings show this month's ratings and what a steal takes", () => {
   assert.deepEqual(out.standings.find((s) => s.area === "X")?.ratings, { team1: 1, team2: 1 });
   assert.equal(out.teams.find((s) => s.team === "team1")?.ratings, 1);
 });
+
+test("a closed place loses its owner and takes no more check-ins", () => {
+  const t = Date.parse("2026-11-10T15:00:00Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const out = replay(players,
+    [{ player_id: "p1", place_id: "a", verdict: "plateIt", stars: 2, counted_at: iso(t) }],
+    [
+      { player_id: "p1", place_id: "a", checked_at: iso(t + 60_000) },
+      { player_id: "p1", place_id: "a", checked_at: iso(t + 2 * 86_400_000) },
+    ],
+    [{ id: "a", area: "X", closed_at: iso(t + 86_400_000) }, { id: "b", area: "X" }], t + 3 * 86_400_000);
+  assert.equal(out.places.get("a"), undefined);
+  assert.equal(out.skipped["checkIn:closed"], 1);
+  assert.equal(out.standings.find((s) => s.area === "X")?.ratings.team1, 1, "the rating before closing still counts");
+});

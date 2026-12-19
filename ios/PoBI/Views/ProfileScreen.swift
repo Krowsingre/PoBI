@@ -60,8 +60,13 @@ struct ProfileScreen: View {
                         } label: {
                             Label("Review receipts", systemImage: "checkmark.seal")
                         }
+                        NavigationLink {
+                            PlaceReportReviewView()
+                        } label: {
+                            Label("Review place changes", systemImage: "storefront")
+                        }
                     } footer: {
-                        Text("You're a reviewer. Approve or reject ratings waiting on a receipt check.")
+                        Text("You're a reviewer. Approve or reject ratings waiting on a receipt check, and confirm closed or replaced places.")
                     }
                 }
                 Section {
