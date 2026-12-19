@@ -19,6 +19,7 @@ struct HomeScreen: View {
     // Check In and Rate a Meal
     @State private var checkInChoices: CheckInChoices?
     @State private var choosingMeal = false
+    @State private var locating = false
     @State private var mealPicked: Place?
     @State private var ratePlace: Place?
     @State private var message: String?
@@ -145,7 +146,7 @@ struct HomeScreen: View {
 
     private var tiles: some View {
         HStack(spacing: 8) {
-            Tile(title: "Check In", symbol: "mappin.and.ellipse", color: .teal) { startCheckIn() }
+            Tile(title: locating ? "Locating…" : "Check In", symbol: "mappin.and.ellipse", color: .teal) { startCheckIn() }
             Tile(title: "Rate a Meal", symbol: "fork.knife", color: .orange) { choosingMeal = true }
             NavigationLink(value: HomeRoute.mostPlated) {
                 TileLabel(title: "Most Plated", symbol: "hand.thumbsup", color: .green)
@@ -160,7 +161,18 @@ struct HomeScreen: View {
 
     /// Places within check-in reach, nearest first. With just one you can check into, it goes straight in.
     private func startCheckIn() {
-        guard let here = location.location else {
+        guard !locating else { return }
+        locating = true
+        Task {
+            // Wait for a new fix so the list isn't built from the last store you were at.
+            let here = await location.freshLocation()
+            locating = false
+            showCheckInChoices(from: here)
+        }
+    }
+
+    private func showCheckInChoices(from here: CLLocation?) {
+        guard let here else {
             message = CheckInStatus.noLocation.hint
             return
         }

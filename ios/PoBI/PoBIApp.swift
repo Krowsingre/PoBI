@@ -66,6 +66,8 @@ struct RootView: View {
             if phase == .active {
                 location.start()
                 Task { await store.sync() }
+            } else if phase == .background {
+                location.stop()
             }
         }
     }

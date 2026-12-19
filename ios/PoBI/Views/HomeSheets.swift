@@ -9,6 +9,7 @@ struct CheckInSheet: View {
     @Environment(\.dismiss) private var dismiss
     let places: [Place]
     @State private var message: String?
+    @State private var locating = false
 
     var body: some View {
         NavigationStack {
@@ -23,11 +24,17 @@ struct CheckInSheet: View {
                 ForEach(places) { place in
                     let status = store.checkInStatus(for: place, from: location.location)
                     Button {
-                        do {
-                            try store.checkIn(at: place, from: location.location)
-                            message = "Checked in at \(place.name)."
-                        } catch {
-                            message = error.localizedDescription
+                        locating = true
+                        Task {
+                            // Confirm you're still here with a new fix, not the one the list was built from.
+                            let here = await location.freshLocation()
+                            locating = false
+                            do {
+                                try store.checkIn(at: place, from: here)
+                                message = "Checked in at \(place.name)."
+                            } catch {
+                                message = error.localizedDescription
+                            }
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -47,8 +54,11 @@ struct CheckInSheet: View {
                         }
                         .opacity(status == .allowed ? 1 : 0.45)
                     }
-                    .disabled(status != .allowed)
+                    .disabled(status != .allowed || locating)
                 }
+            }
+            .overlay {
+                if locating { ProgressView("Checking your location…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) }
             }
             .navigationTitle("Check In")
             .navigationBarTitleDisplayMode(.inline)

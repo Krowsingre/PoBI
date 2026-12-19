@@ -7,6 +7,7 @@ struct PlaceDetailView: View {
 
     @State private var showRate = false
     @State private var message: String?
+    @State private var locating = false
 
     var body: some View {
         let rating = store.rating(for: place)
@@ -92,16 +93,26 @@ struct PlaceDetailView: View {
                     }
                 }
                 Button {
-                    do {
-                        try store.checkIn(at: place, from: location.location)
-                        message = "Checked in at \(place.name)."
-                    } catch {
-                        message = error.localizedDescription
+                    locating = true
+                    Task {
+                        // A new fix taken now, so a position from the last place you visited can't count.
+                        let here = await location.freshLocation()
+                        locating = false
+                        do {
+                            try store.checkIn(at: place, from: here)
+                            message = "Checked in at \(place.name)."
+                        } catch {
+                            message = error.localizedDescription
+                        }
                     }
                 } label: {
-                    Label("Check in", systemImage: "mappin.and.ellipse")
+                    if locating {
+                        Label("Checking your location…", systemImage: "location.circle")
+                    } else {
+                        Label("Check in", systemImage: "mappin.and.ellipse")
+                    }
                 }
-                .disabled(status != .allowed)
+                .disabled(status != .allowed || locating)
             } footer: {
                 if let hint = status.hint {
                     Text(hint)
